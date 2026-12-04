@@ -36,6 +36,23 @@ Nine layers, placed on the request path. For each one the drawing shows the cont
 
 The open items are deliberate for a student subscription, not oversights. In a regulated tenant the first three to close would be private endpoints with a web application firewall, an immutable audit store with alerts on refusals, and permissions copied from the source document system instead of derived from contract type.
 
+## How answers stay current
+
+Freshness here means an answer reflects the contract, the permissions and the clause definitions as they are **now**, not as they were when the contract was indexed. That is more than "new uploads become searchable": a contract can be amended, deleted or re-permissioned, a user's role can change, and the taxonomy can move to a new version. Each kind of change reaches answers by a different path, and some paths are not built yet.
+
+| Change | How it reaches answers today | Evidence | Still open |
+|---|---|---|---|
+| New contract uploaded | Event Grid on `BlobCreated` → storage queue → Function → extract, chunk, embed, index. Each chunk is stamped with `ingested_at` | A short contract is searchable 23 s after upload. 31 of 48 contracts took longer than Event Grid's 30 s wait, which is why the queue exists ([ADR-0018](docs/adr/0018-queue-between-event-grid-and-function.md)) | No freshness target or alert (queue age, poison-queue count) |
+| Same contract reprocessed (new extraction or chunking) | The document ID is a content hash and chunk IDs are deterministic; the document's old chunks are deleted before the new ones are written. Each chunk records its `extraction_version` | Reprocessing is idempotent ([ADR-0004](docs/adr/0004-push-ingestion-over-indexer.md)) | |
+| Contract amended (new version) | A changed file is a new document. **The old version stays searchable** | | Link versions under one contract ID and filter on a "current" flag inside the query, the same way `allowed_groups` is filtered, so superseded text is never retrieved |
+| Contract deleted or expired | **Not handled.** The pipeline listens only for `BlobCreated` | | Delete chunks on blob deletion, plus a nightly reconciliation of storage against the index |
+| Document permissions change | `allowed_groups` is read from the upload's metadata at ingestion. **A later change is not picked up until the file is re-ingested**, so a removed group keeps access until then | | Sync permissions from the source document system; this is the first gap to close, because it is a security gap, not only a freshness gap |
+| User's role changes | Roles travel in the Entra ID token, so a change takes effect when the token expires, up to about an hour | | A deny list checked on every request, for urgent revocation |
+| Taxonomy updated | Legal approves a version in PostgreSQL; it is exported to a snapshot that ships in the API image, so it takes effect on the next deploy. Every answer and audit line records the taxonomy version used | Version recorded per answer ([ADR-0026](docs/adr/0026-orchestrator-behind-the-api.md)) | |
+| Vendor data (system of record) | Read live on every request through API Management, never cached. If the system is down, that part of the answer abstains | Live outage test: vendor part abstained, the rest answered | |
+
+**Order to close the gaps:** permission sync first (security), then amended versions (the most likely wrong answer: a cited clause that has since changed), then deletions, then alerts on queue age, poison-queue count and time since the last successful ingestion.
+
 ## What runs today
 
 **Ingestion.** A PDF uploaded to the data lake's `inbox/` raises an Event Grid event, which is written to a storage queue and processed by a Flex Consumption Function: Document Intelligence layout extraction (cached), cleaning, paragraph-filled 800-token chunks with page numbers, 1,024-dimension embeddings, and a push to AI Search with access groups on every chunk. Failures retry, then park in a poison queue. No keys anywhere: every hop uses a managed identity.

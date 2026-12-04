@@ -360,3 +360,13 @@ One entry per working session. The entries where something broke are the most va
 **Sanity check of the old rule:** a quote with "not" inserted into "shall exceed" passes the old rule (True); the new rule rejects it.
 **Result (first10, 100 questions, 91 s):** of 330 citations, the old rule passed 324 and the new 315. Outcomes identical under both (84 correct, 6 missed, 6 false claims, 4 abstained). All 9 rejected citations were real problems: 5 elided with "...", 2 section headings, 1 spliced from two passages, 1 with "(acting through the Board)" dropped. Added the `elided` reason and two tests. Details: `eval/results/citation-ab-first10.md`.
 **Learned:** the old rule's 90%-of-words fallback mostly let through quotes the model had shortened or stitched together, not PDF noise: the 7 genuine noise cases pass the new fuzzy rule too.
+
+### 2026-12-04 · Security · Permission changes and deletions reach the index (ADR-0030)
+**Found:** the freshness review showed a removed access group kept access until the contract was re-ingested, and deleted contracts stayed searchable. Reading the code showed a third problem: the 50 evaluation contracts had **no groups in storage** (the batch script computed them in code), so storage could not be the source of truth yet.
+**Built:** `pipeline/access.py` (plan and apply, pure and tested), `pipeline/sync.py` (storage listing), `ingestion/reconcile.py` (dry run by default), `ingestion/set_access.py` (immediate change), and a nightly `reconcile_access` timer in the Function. Access changes are a one-field merge; revocation empties the group list; orphans are deleted; a plan removing more than 10% of documents is refused.
+**Run (laptop):**
+- First dry run: 50 revoked, 1 synced, 1 not indexed. The guard would have refused it: exactly the case it exists for.
+- `--backfill-eval`: groups written to storage for 50 of 50 evaluation contracts, using the rule they were indexed with.
+- Dry run: 51 synced, 0 revoked, 0 orphans, 1 not indexed (the upload refused earlier for having no groups). `--apply`: 1,241 chunks synced, none revoked or removed.
+- Live revocation on one contract (68 chunks): procurement 5 hits to 0 immediately, legal 5 unchanged; restored; dry run back to 51 synced, 0 revoked.
+**Learned:** the dangerous moment in an access sync is the first run, not the steady state. A fail-closed rule plus an unverified source of truth would have locked every evaluation contract out of search; the dry run and the guard made that visible before anything changed.

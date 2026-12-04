@@ -57,3 +57,37 @@ def replace_document(doc_id: str, chunks, vectors, meta: dict) -> int:
     } for c, v in zip(chunks, vectors)]
     _post(actions)
     return len(actions)
+
+
+def set_groups(doc_id: str, groups: list[str]) -> int:
+    """Write allowed_groups on every chunk of one document (ADR-0030). A merge of one field:
+    no re-extraction, no re-embedding. Returns chunks updated."""
+    ids = existing_ids(doc_id)
+    _post([{"@search.action": "merge", "id": i, "allowed_groups": groups} for i in ids])
+    return len(ids)
+
+
+def delete_document(doc_id: str) -> int:
+    """Remove every chunk of one document. Returns chunks removed."""
+    ids = existing_ids(doc_id)
+    if ids:
+        _post([{"@search.action": "delete", "id": i} for i in ids])
+    return len(ids)
+
+
+def orphan_doc_ids(known: list[str]) -> list[str]:
+    """Document IDs in the index that storage does not know about. Deleting changes the
+    result set, so this is called again on the next run rather than paged with skip."""
+    body = {"search": "*", "filter": f"not search.in(doc_id, '{','.join(known)}', ',')",
+            "select": "doc_id", "top": 1000}
+    resp = http.request("POST", f"{_docs_url()}/search?api-version={S.search_api}",
+                        http.SEARCH_SCOPE, json=body, retry_404=False).json()
+    return sorted({d["doc_id"] for d in resp.get("value", [])})
+
+
+class IndexOps:
+    """The four index operations access.plan/apply need, bound to the live index."""
+    chunk_ids = staticmethod(existing_ids)
+    orphan_doc_ids = staticmethod(orphan_doc_ids)
+    set_groups = staticmethod(set_groups)
+    delete_document = staticmethod(delete_document)

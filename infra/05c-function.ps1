@@ -87,7 +87,7 @@ Write-Host "Package: $((Get-ChildItem $stage -Recurse -File).Count) files"
 az functionapp deployment source config-zip -g $RG -n $FN --src $pkg --build-remote true -o none
 Start-Sleep -Seconds 20
 $fns = az functionapp function list -g $RG -n $FN --query "[].name" -o tsv
-Write-Host "Functions deployed: $fns   (expect $FN/ingest)"
+Write-Host "Functions deployed: $fns   (expect $FN/ingest and $FN/reconcile_access)"
 } else { Write-Host "`n== Deploy skipped (-SkipDeploy)" -ForegroundColor Cyan }
 
 # 6. Now that the Function uses its identity, switch shared keys off on the plumbing account

@@ -11,6 +11,7 @@ from urllib.parse import unquote
 import azure.functions as func
 
 from pipeline import http
+from pipeline.access import UnsafeReconcile, parse_groups
 from pipeline.config import SETTINGS as S
 from pipeline.events import decode_event
 from pipeline.process import as_dict, process
@@ -28,7 +29,7 @@ def read_upload(blob_url: str) -> tuple[bytes, str, dict]:
     path = unquote(blob_url.split(f"/{S.raw_fs}/", 1)[1])
     f = lake.get_file_client(S.raw_fs, path)
     metadata = f.get_file_properties().metadata or {}
-    groups = [g.strip() for g in metadata.get("allowed_groups", "").split(",") if g.strip()]
+    groups = parse_groups(metadata)          # same rule as the reconcile (ADR-0030)
     if not groups:
         raise MissingAccessMetadata(f"{path} has no allowed_groups metadata; refusing to index")
     meta = {
@@ -52,3 +53,15 @@ def ingest(msg: func.QueueMessage) -> None:
     pdf, file_name, meta = read_upload(url)
     result = process(pdf, file_name, meta, store_raw=False)
     logging.info("ingest done: %s", json.dumps(as_dict(result)))
+
+
+@app.timer_trigger(arg_name="timer", schedule="0 0 6 * * *", run_on_startup=False)
+def reconcile_access(timer: func.TimerRequest) -> None:
+    """Nightly, 06:00 UTC: make the index match storage for access and existence (ADR-0030).
+    A plan that would remove more than 10% of documents is refused and logged as an error,
+    which is the signal to alert on; nothing is changed in that case."""
+    from pipeline.sync import run
+    try:
+        logging.info("reconcile done: %s", json.dumps(run(do_apply=True)))
+    except UnsafeReconcile as e:
+        logging.error("reconcile refused: %s", e)

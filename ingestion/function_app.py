@@ -11,7 +11,7 @@ from urllib.parse import unquote
 import azure.functions as func
 
 from pipeline import http
-from pipeline.access import UnsafeReconcile, parse_groups
+from pipeline.access import UnsafeReconcile, contract_id_of, parse_groups
 from pipeline.config import SETTINGS as S
 from pipeline.events import decode_event
 from pipeline.process import as_dict, process
@@ -39,6 +39,8 @@ def read_upload(blob_url: str) -> tuple[bytes, str, dict]:
     }
     if metadata.get("vendor_id"):
         meta["vendor_id"] = metadata["vendor_id"]
+    if contract_id_of(metadata):
+        meta["contract_id"] = contract_id_of(metadata)
     file_name = metadata.get("original_name") or path.rsplit("/", 1)[-1]
     return f.download_file().readall(), file_name, meta
 
@@ -53,6 +55,9 @@ def ingest(msg: func.QueueMessage) -> None:
     pdf, file_name, meta = read_upload(url)
     result = process(pdf, file_name, meta, store_raw=False)
     logging.info("ingest done: %s", json.dumps(as_dict(result)))
+    if meta.get("contract_id"):                     # a new version: hide the older ones now (ADR-0032)
+        from pipeline.sync import settle_versions
+        logging.info("versions settled: %s", json.dumps(settle_versions(meta["contract_id"])))
 
 
 @app.timer_trigger(arg_name="timer", schedule="0 0 6 * * *", run_on_startup=False)

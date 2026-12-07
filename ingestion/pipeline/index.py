@@ -51,6 +51,7 @@ def replace_document(doc_id: str, chunks, vectors, meta: dict) -> int:
         "vendor_id": meta["vendor_id"],
         "business_unit": meta["business_unit"],
         "allowed_groups": meta["allowed_groups"],
+        "contract_id": meta.get("contract_id") or None,   # versions of one contract (ADR-0032)
         "clause_categories": [],                  # filled by the taxonomy step (ADR-0011)
         "extraction_version": S.extraction_version,
         "ingested_at": now,
@@ -85,8 +86,25 @@ def orphan_doc_ids(known: list[str]) -> list[str]:
     return sorted({d["doc_id"] for d in resp.get("value", [])})
 
 
+def is_superseded(doc_id: str) -> bool:
+    body = {"search": "*", "filter": f"doc_id eq '{doc_id}'", "select": "superseded", "top": 1}
+    resp = http.request("POST", f"{_docs_url()}/search?api-version={S.search_api}",
+                        http.SEARCH_SCOPE, json=body, retry_404=False).json()
+    v = resp.get("value", [])
+    return bool(v and v[0].get("superseded"))
+
+
+def set_superseded(doc_id: str, flag: bool) -> int:
+    """Hide (True) or show (False) every chunk of one version. A merge of one field (ADR-0032)."""
+    ids = existing_ids(doc_id)
+    _post([{"@search.action": "merge", "id": i, "superseded": flag} for i in ids])
+    return len(ids)
+
+
 class IndexOps:
-    """The four index operations access.plan/apply need, bound to the live index."""
+    """The index operations access.plan/apply need, bound to the live index."""
+    is_superseded = staticmethod(is_superseded)
+    set_superseded = staticmethod(set_superseded)
     chunk_ids = staticmethod(existing_ids)
     orphan_doc_ids = staticmethod(orphan_doc_ids)
     set_groups = staticmethod(set_groups)

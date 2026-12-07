@@ -69,6 +69,7 @@ class Answer:
     seconds: float
     samples: list[str] = field(default_factory=list)   # status of each sample (ADR-0022)
     citation_checks: dict = field(default_factory=dict) # counts of exact / fuzzy / each failure reason (ADR-0029)
+    support: dict = field(default_factory=dict)         # judge verdict counts (ADR-0031)
 
 
 def quote_in_clause(quote: str, clause: str) -> bool:
@@ -181,8 +182,11 @@ def answer(question: str, groups: list[str], doc_id: str | None = None,
     if not ok:
         return Answer("ABSTAIN", determination, text, [], why, top, dropped, tokens,
                       round(time.time() - t0, 1), statuses, checks)
-    return Answer(status, determination, text, findings, reason, top, dropped, tokens,
-                  round(time.time() - t0, 1), statuses, checks)
+    from .support import gate                      # does the cited text fit the category? (ADR-0031)
+    lookup = lambda cid: hits[int(cid.lstrip("C")) - 1] if cid.lstrip("C").isdigit() and 1 <= int(cid.lstrip("C")) <= len(hits) else None
+    status, why_s, findings, support, jt = gate(question, status, findings, lookup)
+    return Answer(status, determination, text, findings, why_s or reason, top, dropped, tokens + jt,
+                  round(time.time() - t0, 1), statuses, checks, support)
 
 
 def as_dict(a: Answer) -> dict:

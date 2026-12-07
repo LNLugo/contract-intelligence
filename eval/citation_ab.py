@@ -61,6 +61,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=3)
     args = ap.parse_args()
     os.environ["RERANK"] = "false"              # same setting as the agent evaluations
+    os.environ["SUPPORT_CHECK"] = "off"         # judge the citation rules alone
 
     from agents.answer import TOP_N, generate, route
     from agents.citations import check_quote

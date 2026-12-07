@@ -5,15 +5,24 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pipeline.access import StorageDoc, UnsafeReconcile, apply, parse_groups, plan  # noqa: E402
+from pipeline.access import StorageDoc, UnsafeReconcile, apply, contract_id_of, parse_groups, plan, version_key  # noqa: E402
 
 A, B, C, D, X = "a" * 16, "b" * 16, "c" * 16, "d" * 16, "e" * 16
 
 
 class FakeIndex:
-    def __init__(self, docs):                 # doc_id -> groups
+    def __init__(self, docs, superseded=()):  # doc_id -> groups
         self.docs = {k: list(v) for k, v in docs.items()}
+        self.sup = set(superseded)
         self.writes = []
+
+    def is_superseded(self, doc_id):
+        return doc_id in self.sup
+
+    def set_superseded(self, doc_id, flag):
+        self.writes.append(("sup", doc_id, flag))
+        (self.sup.add if flag else self.sup.discard)(doc_id)
+        return 1
 
     def chunk_ids(self, doc_id):
         return [f"{doc_id}-0000"] if doc_id in self.docs else []
@@ -103,3 +112,62 @@ def test_dry_run_plan_changes_nothing():
     idx = FakeIndex({**many(20), A: ["grp-legal"]})
     plan([StorageDoc(d, "", []) for d in idx.docs], idx)
     assert idx.writes == []
+
+
+
+# ---- versions (ADR-0032) ----
+
+def v(doc, cid, ver, groups=("grp-legal",)):
+    return StorageDoc(doc, "", list(groups), cid, ver)
+
+
+def test_newest_version_is_current_older_is_superseded():
+    idx = FakeIndex({**many(20), A: ["grp-legal"], B: ["grp-legal"]})
+    storage = [v(d, "", "") for d in many(20)] + [v(A, "MSA-1", "2025-01-01T00:00:00"), v(B, "MSA-1", "2026-01-01T00:00:00")]
+    out = apply(plan(storage, idx), idx)
+    assert idx.sup == {A} and out["superseded"] == 1
+
+
+def test_old_version_hidden_before_anything_is_shown():
+    idx = FakeIndex({**many(20), A: ["grp-legal"], B: ["grp-legal"]}, superseded={B})
+    storage = [v(d, "", "") for d in many(20)] + [v(A, "MSA-1", "2025-01-01T00:00:00"), v(B, "MSA-1", "2026-01-01T00:00:00")]
+    apply(plan(storage, idx), idx)
+    sup_writes = [w for w in idx.writes if w[0] == "sup"]
+    assert sup_writes[0] == ("sup", A, True) and sup_writes[1] == ("sup", B, False)
+
+
+def test_deleting_the_newest_reinstates_the_previous_version():
+    idx = FakeIndex({**many(20), A: ["grp-legal"], B: ["grp-legal"]}, superseded={A})
+    storage = [v(d, "", "") for d in many(20)] + [v(A, "MSA-1", "2025-01-01T00:00:00")]   # B's file is gone
+    out = apply(plan(storage, idx), idx)
+    assert B not in idx.docs and A not in idx.sup and out["reinstated"] == 1
+
+
+def test_documents_without_a_contract_id_are_never_superseded():
+    idx = FakeIndex({**many(20), A: ["grp-legal"], B: ["grp-legal"]})
+    storage = [v(d, "", "") for d in many(20)] + [v(A, "", "2025-01-01T00:00:00"), v(B, "", "2026-01-01T00:00:00")]
+    p = plan(storage, idx)
+    assert p.supersede == [] and p.reinstate == []
+
+
+def test_newest_version_not_yet_indexed_leaves_the_old_one_current():
+    idx = FakeIndex({**many(20), A: ["grp-legal"]})
+    storage = [v(d, "", "") for d in many(20)] + [v(A, "MSA-1", "2025-01-01T00:00:00"), v(C, "MSA-1", "2026-01-01T00:00:00")]
+    p = plan(storage, idx)
+    assert p.supersede == [] and C in p.not_indexed
+
+
+def test_superseding_counts_toward_the_blast_radius_guard():
+    docs = many(20)
+    idx = FakeIndex(docs)
+    ids = list(docs)
+    storage = [v(d, "ONE", f"2026-01-{i + 1:02d}T00:00:00") for i, d in enumerate(ids)]   # 19 of 20 would be hidden
+    with pytest.raises(UnsafeReconcile):
+        apply(plan(storage, idx), idx)
+
+
+def test_effective_date_wins_over_creation_time_and_bad_values_are_ignored():
+    assert version_key({"effective_date": "2024-06-30"}, "2026-12-01T10:00:00+00:00") == "2024-06-30T00:00:00"
+    assert version_key({"effective_date": "June 2024"}, "2026-12-01T10:00:00+00:00") == "2026-12-01T10:00:00"
+    assert contract_id_of({"contract_id": "ACME-MSA_2"}) == "ACME-MSA_2"
+    assert contract_id_of({"contract_id": "x' or 1 eq 1"}) == ""

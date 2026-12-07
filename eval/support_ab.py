@@ -10,6 +10,7 @@ answers, so run-to-run noise cannot affect the comparison:
 Usage (repo root, venv active, evaluation deployment):
     $env:CHAT_DEPLOYMENT = "gpt-5.4-mini-eval"
     python eval/support_ab.py --cuad-root "$HOME/Documents/cuad" --contracts all20
+    python eval/support_ab.py --cuad-root "$HOME/Documents/cuad" --contracts all20 --judge-prompt category
 
 Writes eval/results/support-ab-<set>-<time>.json with every false claim of the base system and
 every finding the judge rejected: statement, quotes, judge reason, and the lawyers' labelled
@@ -45,11 +46,13 @@ def outcome(present: bool, status: str) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cuad-root", required=True, type=Path)
-    ap.add_argument("--contracts", choices=["first10", "next10", "all20"], default="all20")
+    ap.add_argument("--contracts", choices=["first10", "next10", "all20", "rest30"], default="all20")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--judge-prompt", choices=["claim", "category"], default="claim")
     args = ap.parse_args()
     os.environ["RERANK"] = "false"
+    os.environ["SUPPORT_CHECK"] = "off"         # this script applies the judge itself, on the same answers
 
     from agents.answer import TOP_N, generate, route, validate
     from agents.retrieve import search
@@ -68,7 +71,7 @@ def main() -> None:
             tasks += [(r, doc, c, lab[c]) for c in CATEGORIES if c in lab]
     if args.limit:
         tasks = tasks[:args.limit]
-    print(f"{len(tasks)} questions ({args.contracts}), deployment {os.environ.get('CHAT_DEPLOYMENT', 'gpt-5.4-mini')}\n")
+    print(f"{len(tasks)} questions ({args.contracts}), deployment {os.environ.get('CHAT_DEPLOYMENT', 'gpt-5.4-mini')}, judge prompt {args.judge_prompt}\n")
 
     def one(t):
         r, doc, cat, lab = t
@@ -87,7 +90,7 @@ def main() -> None:
                 for f in findings:
                     texts = [hits[int(c.clause.lstrip("C")) - 1].content for c in f.citations
                              if c.valid and c.clause.lstrip("C").isdigit()]
-                    verdicts.append(judge(cat, f.statement, texts))
+                    verdicts.append(judge(cat, f.statement, texts, args.judge_prompt))
             kept, rejected = apply_support(findings, verdicts) if verdicts else (findings, 0)
             nf, _ = route_after_support(status, kept, rejected, "NOT_FOUND")
             ab, _ = route_after_support(status, kept, rejected, "ABSTAIN")
@@ -122,9 +125,9 @@ def main() -> None:
         f = x["findings"][0] if x["findings"] else {}
         print(f"  KEPT   {x['category']:28s} {x['file'][:40]}  claim: {f.get('statement', '')[:100]}")
 
-    out = REPO / "eval" / "results" / f"support-ab-{args.contracts}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    out = REPO / "eval" / "results" / f"support-ab-{args.judge_prompt}-{args.contracts}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.write_text(json.dumps({"contracts": args.contracts, "deployment": os.environ.get("CHAT_DEPLOYMENT", "gpt-5.4-mini"),
-                               "judge": os.environ.get("JUDGE_DEPLOYMENT", "same as chat"),
+                               "judge": os.environ.get("JUDGE_DEPLOYMENT", "same as chat"), "judge_prompt": args.judge_prompt,
                                "seconds": round(time.time() - t0), "results": res}, indent=1), encoding="utf-8")
     print(f"\nSaved {out.relative_to(REPO)}  ({round(time.time() - t0)} s, "
           f"judge tokens {sum(x.get('judge_tokens', 0) for x in res)}, total {sum(x['tokens'] for x in res)})")

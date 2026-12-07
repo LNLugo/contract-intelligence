@@ -54,6 +54,7 @@ def test_filter_shape():
     f = access_filter(["grp-legal", "grp-procurement"], "bdb7d1532a642920")
     assert "search.in(g, 'grp-legal,grp-procurement', ',')" in f
     assert f.endswith("doc_id eq 'bdb7d1532a642920'")
+    assert "not (superseded eq true)" in f          # older contract versions are never retrieved (ADR-0032)
 
 
 def test_exact_quote_is_valid():

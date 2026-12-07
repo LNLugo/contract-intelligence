@@ -250,8 +250,10 @@ def run(groups: tuple[str, ...], question: str, doc_id: str | None = None, chat=
         determination = str(raw.get("determination", "unclear")).lower()
         findings, dropped, checks = _validate(raw, box.clauses)
         status, reason = route(determination, findings, dropped)
-        a = Answer(status, determination, str(raw.get("answer", "")), findings, reason, None, dropped,
-                   state.get("tokens", 0), round(time.time() - t0, 1), citation_checks=checks)
+        from .support import gate                  # same support check as the workflow (ADR-0031)
+        status, why_s, findings, support, jt = gate(question, status, findings, box.clauses.get)
+        a = Answer(status, determination, str(raw.get("answer", "")), findings, why_s or reason, None, dropped,
+                   state.get("tokens", 0) + jt, round(time.time() - t0, 1), citation_checks=checks, support=support)
 
     overall = a.status
     if box.vendor["status"] in ("ABSTAIN", "NOT_AVAILABLE") and a.status == "ANSWERED":
@@ -260,7 +262,7 @@ def run(groups: tuple[str, ...], question: str, doc_id: str | None = None, chat=
     return {
         "mode": "agent",
         "status": overall,
-        "clause": {k: v for k, v in asdict(a).items() if k in ("status", "determination", "answer", "findings", "reason", "citation_checks")},
+        "clause": {k: v for k, v in asdict(a).items() if k in ("status", "determination", "answer", "findings", "reason", "citation_checks", "support")},
         "vendor": box.vendor,
         "category": asdict(cat) if cat else None,
         "taxonomy_version": taxonomy_version(),

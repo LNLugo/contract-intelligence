@@ -26,7 +26,7 @@ def access_filter(groups: list[str], doc_id: str | None = None) -> str:
     bad = [g for g in groups if not _SAFE_GROUP.match(g)]
     if bad:
         raise AccessError(f"Invalid group name(s): {bad}")
-    f = f"allowed_groups/any(g: search.in(g, '{','.join(groups)}', ','))"
+    f = f"allowed_groups/any(g: search.in(g, '{','.join(groups)}', ',')) and not (superseded eq true)"   # ADR-0032
     if doc_id is not None:
         if not _SAFE_DOC.match(doc_id):
             raise AccessError(f"Invalid document id: {doc_id!r}")

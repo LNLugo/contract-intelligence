@@ -5,6 +5,8 @@ end-to-end latency from upload to searchable.
 Usage (repo root, venv active):
     python ingestion/upload_to_inbox.py <pdf> --type "License" --groups grp-legal
     python ingestion/upload_to_inbox.py <pdf> --no-groups      # fail-closed test: should land in ingest-poison
+    python ingestion/upload_to_inbox.py <pdf> --contract-id ACME-MSA --effective-date 2026-01-01
+        # a version of a contract: the newest indexed version is the only one searchable (ADR-0032)
 """
 import argparse
 import sys
@@ -27,6 +29,8 @@ def main() -> None:
     ap.add_argument("--groups", default="grp-legal")
     ap.add_argument("--no-groups", action="store_true")
     ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--contract-id", default="")
+    ap.add_argument("--effective-date", default="")
     args = ap.parse_args()
 
     pdf = args.pdf.read_bytes()
@@ -38,6 +42,10 @@ def main() -> None:
                 "contract_type": args.type, "business_unit": "legal"}
     if not args.no_groups:
         metadata["allowed_groups"] = args.groups
+    if args.contract_id:
+        metadata["contract_id"] = args.contract_id
+    if args.effective_date:
+        metadata["effective_date"] = args.effective_date
 
     lake = DataLakeServiceClient(S.dfs_endpoint, credential=http._credential)
     f = lake.get_file_client(S.raw_fs, f"inbox/{doc_id}.pdf")

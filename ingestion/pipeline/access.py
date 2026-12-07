@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 
 SAFE_GROUP = re.compile(r"^[A-Za-z0-9_-]{1,64}$")      # same rule the retriever enforces
 SAFE_DOC = re.compile(r"^[0-9a-f]{16}$")
+SAFE_CONTRACT = re.compile(r"^[A-Za-z0-9._-]{1,64}$")   # business contract ID linking versions (ADR-0032)
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MAX_REMOVAL_SHARE = 0.10                                # blast-radius guard, see ADR-0030
 MIN_REMOVALS_ALLOWED = 2
 
@@ -31,11 +33,27 @@ def parse_groups(metadata: dict) -> list[str]:
     return groups
 
 
+def contract_id_of(metadata: dict) -> str:
+    """The business contract ID that links versions, or "" (the document stands alone).
+    An invalid ID is treated as absent rather than guessed."""
+    cid = (metadata or {}).get("contract_id", "").strip()
+    return cid if SAFE_CONTRACT.match(cid) else ""
+
+
+def version_key(metadata: dict, created_iso: str) -> str:
+    """Which version is newest: the effective_date metadata if valid, else when the file was
+    created (not last modified: metadata edits change that). Sortable ISO text."""
+    eff = (metadata or {}).get("effective_date", "").strip()
+    return f"{eff}T00:00:00" if DATE.match(eff) else (created_iso or "")[:19]
+
+
 @dataclass
 class StorageDoc:
     doc_id: str
     path: str
     groups: list[str]          # empty means "nobody": the document must not be searchable
+    contract_id: str = ""      # versions of one contract share this (ADR-0032)
+    version: str = ""          # sortable; the highest indexed version of a contract is current
 
 
 @dataclass
@@ -44,22 +62,40 @@ class Plan:
     revoke: list[str] = field(default_factory=list)      # in storage, no valid groups: empty its groups (unreachable, reversible)
     orphans: list[str] = field(default_factory=list)     # in index, not in storage: remove from index
     not_indexed: list[str] = field(default_factory=list) # in storage, no chunks yet: ingestion's job
+    supersede: list[str] = field(default_factory=list)   # older versions to hide (ADR-0032)
+    reinstate: list[str] = field(default_factory=list)   # versions that are current again
     indexed_docs: int = 0
 
     @property
     def removals(self) -> int:
-        return len(self.revoke) + len(self.orphans)
+        return len(self.revoke) + len(self.orphans) + len(self.supersede)
 
     def summary(self) -> dict:
         return {"synced": len(self.sync), "revoked": len(self.revoke), "orphans_removed": len(self.orphans),
+                "superseded": len(self.supersede), "reinstated": len(self.reinstate),
                 "not_indexed": len(self.not_indexed), "indexed_docs": self.indexed_docs}
 
 
+def plan_versions(indexed: list[StorageDoc], index, p: "Plan") -> None:
+    """Among indexed documents sharing a contract ID, the highest version is current and the rest
+    are superseded. Only changes are planned. index needs: is_superseded(doc_id) -> bool."""
+    newest = {}
+    for d in indexed:
+        if d.contract_id and (d.contract_id not in newest or (d.version, d.doc_id) > (newest[d.contract_id].version, newest[d.contract_id].doc_id)):
+            newest[d.contract_id] = d
+    for d in indexed:
+        want = bool(d.contract_id) and newest[d.contract_id].doc_id != d.doc_id
+        if index.is_superseded(d.doc_id) != want:
+            (p.supersede if want else p.reinstate).append(d.doc_id)
+
+
 def plan(storage: list[StorageDoc], index) -> Plan:
-    """index needs: chunk_ids(doc_id) -> list[str]; orphan_doc_ids(known: list[str]) -> list[str]."""
+    """index needs: chunk_ids(doc_id) -> list[str]; orphan_doc_ids(known: list[str]) -> list[str];
+    is_superseded(doc_id) -> bool."""
     if not storage:
         raise UnsafeReconcile("Storage listing returned no contracts: refusing to treat the whole index as orphaned")
     p = Plan()
+    indexed = []
     for d in storage:
         if not SAFE_DOC.match(d.doc_id):
             raise UnsafeReconcile(f"Unexpected document id {d.doc_id!r} for {d.path}")
@@ -68,12 +104,14 @@ def plan(storage: list[StorageDoc], index) -> Plan:
             p.not_indexed.append(d.doc_id)
             continue
         p.indexed_docs += 1
+        indexed.append(d)
         if d.groups:
             p.sync.append((d.doc_id, d.groups))
         else:
             p.revoke.append(d.doc_id)
     p.orphans = sorted(set(index.orphan_doc_ids([d.doc_id for d in storage])))
     p.indexed_docs += len(p.orphans)
+    plan_versions(indexed, index, p)
     return p
 
 
@@ -92,6 +130,9 @@ def apply(p: Plan, index, force: bool = False) -> dict:
     check_blast_radius(p, force)
     revoked_chunks = sum(index.set_groups(d, []) for d in p.revoke)
     removed_chunks = sum(index.delete_document(d) for d in p.orphans)
+    superseded_chunks = sum(index.set_superseded(d, True) for d in p.supersede)     # hide old before showing new
+    reinstated_chunks = sum(index.set_superseded(d, False) for d in p.reinstate)
     synced_chunks = sum(index.set_groups(d, g) for d, g in p.sync)
     return {**p.summary(), "chunks_revoked": revoked_chunks, "chunks_removed": removed_chunks,
+            "chunks_superseded": superseded_chunks, "chunks_reinstated": reinstated_chunks,
             "chunks_synced": synced_chunks}

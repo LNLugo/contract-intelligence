@@ -376,3 +376,11 @@ One entry per working session. The entries where something broke are the most va
 **Decided:** stop debugging the platform timer. The control is proven (immediate revocation, 5 hits to 0) and the reconcile works in Azure; only the scheduler is unreliable. README and ADR-0030 corrected so the repo does not claim a nightly run that does not happen. Reconcile runs manually after bulk changes for now.
 **Next, when taken up:** a missed-run alert first (no `reconcile done` in 26 hours), then move the schedule to a Container Apps cron job.
 **Learned:** a scheduled safety job can fail silently, and I only caught it because I checked. A backstop needs an alert on the absence of its own success, not just a schedule.
+
+### 2026-12-07 · Answers · Support check: false claims 27 → 12 on the final test (ADR-0031)
+**Did:** built a judge for the one question code cannot answer, measured it on the same answers with and without it, on development contracts first, then once on the final set.
+**Run 1 (claim judge, dev):** fixed 2 of 15 false claims. The kept ones were accurate claims filed under the wrong category, so "does the text support the claim?" was the wrong question.
+**Runs 2 and 3 (category judge, dev):** the judge sees only the category definition and the cited text, never the claim. 6 of 13, then 10 of 16 fixed after removing a prompt example that contradicted the approved Non-Compete definition.
+**Final (300 held-out questions, design frozen first):** false claims 27 → 12, missed unchanged at 16, 17 more questions to a reviewer. 15 fixed, 2 broken, p ≈ 0.002.
+**Wired in:** workflow and agent run the judge on answered results, in parallel; if it rejects every finding, the answer goes to a reviewer; verdict counts in the audit line; `SUPPORT_CHECK=off` for baselines.
+**Learned:** reading the errors changed the question. The false claims were not misreadings, they were filing errors, and a judge that sees the first model's claim gets anchored by it.

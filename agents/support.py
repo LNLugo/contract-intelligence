@@ -36,6 +36,32 @@ Answer SUPPORTED only if a careful lawyer reading just the cited text would agre
 
 Return JSON only: {"verdict": "SUPPORTED" or "NOT_SUPPORTED", "reason": "<one sentence>"}"""
 
+# v2.1 (2026-12-07): territory example removed, it contradicted the approved Non-Compete definition.
+# v2 (2026-12-07): the first run showed the remaining false claims are category errors, not
+# misreadings: an exclusivity clause filed as Non-Compete, a termination clause as Cap On
+# Liability. The claim was accurate, so a claim-support judge agreed. This prompt never shows the
+# claim: it asks only whether the cited text contains a clause of the category as defined.
+CATEGORY_PROMPT = """You decide whether contract text contains a clause of one specific category.
+
+You are given a clause category, its definition, and contract text. You are NOT told what anyone
+concluded about the text. Read the definition strictly.
+
+Answer SUPPORTED only if the text itself contains an operative provision that fits the definition.
+Answer NOT_SUPPORTED when the text:
+  - is a different kind of clause that shares words or a topic with the category (for example a
+    confidentiality duty is not a non-compete; a termination right or an indemnity is not a cap on
+    liability; a fixed term with no extension is not a renewal term; a payment for shares or
+    warrants is not a license grant),
+  - only mentions the topic, a heading or a defined term without the operative obligation,
+  - needs an assumption or outside knowledge to fit the definition.
+
+The definition is the authority: if it includes something, count it, even if an example above
+seems to say otherwise.
+
+Return JSON only: {"verdict": "SUPPORTED" or "NOT_SUPPORTED", "reason": "<one sentence>"}"""
+
+PROMPTS = {"claim": JUDGE_PROMPT, "category": CATEGORY_PROMPT}
+
 
 @dataclass
 class Verdict:
@@ -60,11 +86,12 @@ def definition_for(category: str | None) -> str:
     return ""
 
 
-def build_user_message(category: str | None, statement: str, cited_texts: list[str]) -> str:
+def build_user_message(category: str | None, statement: str, cited_texts: list[str], prompt: str = "claim") -> str:
     cat = category or "unspecified"
     definition = definition_for(category) or "(no definition available)"
     texts = "\n\n".join(f"[Cited text {i}]\n{t}" for i, t in enumerate(cited_texts, 1))
-    return f"Category: {cat}\nDefinition: {definition}\n\nClaim: {statement}\n\n{texts}"
+    claim = "" if prompt == "category" else f"Claim: {statement}\n\n"     # v2 never sees the claim
+    return f"Category: {cat}\nDefinition: {definition}\n\n{claim}{texts}"
 
 
 def parse_verdict(text: str) -> Verdict:
@@ -78,14 +105,15 @@ def parse_verdict(text: str) -> Verdict:
     return Verdict("UNVERIFIED", "judge output unreadable")
 
 
-def judge(category: str | None, statement: str, cited_texts: list[str]) -> Verdict:
+def judge(category: str | None, statement: str, cited_texts: list[str], prompt: str | None = None) -> Verdict:
     from pipeline import http
     from pipeline.config import SETTINGS as S
     from .answer import CHAT_MODEL
     model = os.environ.get("JUDGE_DEPLOYMENT", CHAT_MODEL)
+    prompt = prompt or os.environ.get("JUDGE_PROMPT", "claim")
     body = {"model": model, "response_format": {"type": "json_object"}, "max_completion_tokens": 600,
-            "messages": [{"role": "system", "content": JUDGE_PROMPT},
-                         {"role": "user", "content": build_user_message(category, statement, cited_texts)}]}
+            "messages": [{"role": "system", "content": PROMPTS[prompt]},
+                         {"role": "user", "content": build_user_message(category, statement, cited_texts, prompt)}]}
     try:
         resp = http.request("POST", f"{S.aoai_endpoint}/chat/completions", http.COGNITIVE_SCOPE, json=body).json()
         v = parse_verdict(resp["choices"][0]["message"]["content"])
@@ -107,3 +135,30 @@ def route_after_support(status: str, kept: list, rejected: int, on_reject: str =
     if status == "ANSWERED" and not kept and rejected:
         return on_reject, f"support check rejected all {rejected} finding(s)"
     return status, ""
+
+
+def gate(question: str, status: str, findings: list, lookup) -> tuple[str, str, list, dict, int]:
+    """The live support check (ADR-0031): runs only on an ANSWERED result whose question maps to
+    an approved taxonomy category. lookup(clause_id) returns the cited Hit. Findings the judge
+    rejects are dropped; if it rejects all of them, the answer goes to a reviewer (ABSTAIN),
+    the policy frozen before the final test. SUPPORT_CHECK=off disables it (evaluation baselines).
+    Returns (status, reason, findings kept, verdict counts, judge tokens)."""
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from .taxonomy_snapshot import classify
+    if os.environ.get("SUPPORT_CHECK", "on") == "off" or status != "ANSWERED" or not findings:
+        return status, "", findings, {}, 0
+    cat = classify(question)
+    if cat is None:                       # no approved definition to judge against: leave it, but say so
+        return status, "", findings, {"unchecked": len(findings)}, 0
+
+    def one(f):
+        texts = [h.content for h in (lookup(c.clause) for c in f.citations if c.valid) if h is not None]
+        return judge(cat.name, f.statement, texts, "category")
+
+    with ThreadPoolExecutor(max_workers=min(4, len(findings))) as pool:     # in parallel: latency of one call
+        verdicts = list(pool.map(one, findings))
+    kept, rejected = apply_support(findings, verdicts)
+    new_status, reason = route_after_support(status, kept, rejected, "ABSTAIN")
+    counts = dict(Counter(v.verdict.lower() for v in verdicts))
+    return new_status, reason, (kept if kept else findings), counts, sum(v.tokens for v in verdicts)

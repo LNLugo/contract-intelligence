@@ -49,6 +49,8 @@ $indexDef = @{
         @{ name = "clause_categories"; type = "Collection(Edm.String)"; filterable = $true; facetable = $true }    # taxonomy (ADR-0011)
         @{ name = "extraction_version"; type = "Edm.String"; filterable = $true }                     # lineage: which extraction produced this chunk
         @{ name = "ingested_at";      type = "Edm.DateTimeOffset"; filterable = $true; sortable = $true }
+        @{ name = "contract_id";      type = "Edm.String"; filterable = $true }                       # links versions of one contract (ADR-0032)
+        @{ name = "superseded";       type = "Edm.Boolean"; filterable = $true }                      # older version: never retrieved (ADR-0032)
     )
     vectorSearch = @{
         algorithms = @(@{ name = "hnsw"; kind = "hnsw"; hnswParameters = @{ metric = "cosine"; m = 4; efConstruction = 400; efSearch = 500 } })

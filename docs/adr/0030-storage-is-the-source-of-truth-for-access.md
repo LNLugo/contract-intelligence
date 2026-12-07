@@ -33,6 +33,11 @@ Event-driven sync is not enough on its own: Event Grid has no event for a metada
 ## Verified (2026-12-04)
 First dry run planned 50 revocations (the evaluation contracts had no groups in storage); after the backfill: 51 synced, 0 revoked, 0 orphans. Apply: 1,241 chunks synced. Live test: procurement removed from one contract went from 5 hits to 0 at once, legal kept 5; restored.
 
+## Update (2026-12-07): the nightly timer does not fire
+The `reconcile_access` timer deployed and synced, but no scheduled run appeared in Application Insights on two consecutive nights; the host did not start at all until a manual call woke it, and that manual run succeeded (51 synced, 1,241 chunks, 3.5 s). Timer triggers on Flex Consumption depend on a running host, and Microsoft's Q&A shows the same symptom for others. Decision: stop debugging the timer. The reconcile logic, permissions and guard are proven; only the scheduler is unreliable.
+- Until fixed, the reconcile runs manually after bulk changes; `set_access.py` remains the immediate path and does not depend on the timer.
+- Fix, when taken up: a Container Apps cron job runs the reconcile, and a missed-run alert fires if no `reconcile done` line appears in 26 hours. The alert comes first, so a silent failure cannot recur unnoticed.
+
 ## Consequences
 - A removed group loses access in seconds through `set_access.py`, or within a day for any other change to storage.
 - Deleted contracts leave the index within a day. Immediate deletion needs the blob path stored on each chunk (a schema change); the reconcile is the backstop either way.

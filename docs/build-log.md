@@ -370,3 +370,9 @@ One entry per working session. The entries where something broke are the most va
 - Dry run: 51 synced, 0 revoked, 0 orphans, 1 not indexed (the upload refused earlier for having no groups). `--apply`: 1,241 chunks synced, none revoked or removed.
 - Live revocation on one contract (68 chunks): procurement 5 hits to 0 immediately, legal 5 unchanged; restored; dry run back to 51 synced, 0 revoked.
 **Learned:** the dangerous moment in an access sync is the first run, not the steady state. A fail-closed rule plus an unverified source of truth would have locked every evaluation contract out of search; the dry run and the guard made that visible before anything changed.
+
+### 2026-12-07 · Ops · The nightly reconcile never ran, and nothing said so
+**Found:** checking Application Insights by hand, the `reconcile_access` timer had not fired on either night after the deploy. The Function host never started until a manual call woke it; that manual run succeeded in Azure (51 synced, 1,241 chunks, 3.5 s). Syncing the triggers did not fix it. Timer triggers on Flex Consumption depend on a running host; others report the same symptom.
+**Decided:** stop debugging the platform timer. The control is proven (immediate revocation, 5 hits to 0) and the reconcile works in Azure; only the scheduler is unreliable. README and ADR-0030 corrected so the repo does not claim a nightly run that does not happen. Reconcile runs manually after bulk changes for now.
+**Next, when taken up:** a missed-run alert first (no `reconcile done` in 26 hours), then move the schedule to a Container Apps cron job.
+**Learned:** a scheduled safety job can fail silently, and I only caught it because I checked. A backstop needs an alert on the absence of its own success, not just a schedule.

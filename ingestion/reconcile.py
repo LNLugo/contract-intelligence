@@ -1,5 +1,6 @@
 """Make the index match storage for access and existence (ADR-0030). Laptop, venv active,
-signed in with az login. The same run happens nightly in the Function (06:00 UTC).
+signed in with az login. The Function also has a nightly timer for it (06:00 UTC), which does
+not fire reliably on Flex Consumption (ADR-0030 update): run this after bulk changes.
 
     python ingestion/reconcile.py                 # dry run: print the plan, change nothing
     python ingestion/reconcile.py --apply         # apply it (refuses to remove >10% unless --force)

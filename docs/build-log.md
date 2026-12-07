@@ -384,3 +384,8 @@ One entry per working session. The entries where something broke are the most va
 **Final (300 held-out questions, design frozen first):** false claims 27 → 12, missed unchanged at 16, 17 more questions to a reviewer. 15 fixed, 2 broken, p ≈ 0.002.
 **Wired in:** workflow and agent run the judge on answered results, in parallel; if it rejects every finding, the answer goes to a reviewer; verdict counts in the audit line; `SUPPORT_CHECK=off` for baselines.
 **Learned:** reading the errors changed the question. The false claims were not misreadings, they were filing errors, and a judge that sees the first model's claim gets anchored by it.
+
+### 2026-12-07 · Freshness · Contract versions live (ADR-0032)
+**Rollout:** index fields added first, then the Function and the API. `04b-version-fields.ps1` failed with a bare "An error has occurred": the PowerShell round trip of the index definition altered it. Redone in Python with the raw JSON; the script now does the same.
+**Live test (`eval/versions_live_test.py`, 6 of 6):** version 1 indexed in 21 s and searchable; version 2 indexed in 11 s, searchable, and version 1 hidden at once (0 hits, superseded); version 2's file deleted, reconcile reinstated version 1 (4 chunks); cleanup returned the index to 51 documents.
+**Learned:** reading back and rewriting a service's own definition is only safe if the round trip is lossless; use the raw JSON.

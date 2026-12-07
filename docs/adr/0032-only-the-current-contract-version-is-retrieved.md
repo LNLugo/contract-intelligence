@@ -1,6 +1,6 @@
 # ADR-0032: Only the current version of a contract is retrieved
 
-- **Status:** Accepted (live verification in the build log)
+- **Status:** Accepted, verified live 2026-12-07
 - **Date:** 2026-12-07
 - **Phase:** Hardening (freshness)
 
@@ -23,6 +23,9 @@ The freshness review found that an amended contract becomes a new document (its 
 - **Hide before show:** when versions change, older ones are superseded before any is reinstated.
 - A newest version that is not indexed yet does not supersede anything, so there is never a gap with no current version.
 - Newly superseded documents count toward the reconcile's 10% blast-radius guard.
+
+## Verified (2026-12-07, `eval/versions_live_test.py`, 6 of 6 checks)
+Two small CUAD contracts uploaded through Event Grid and the Function as two versions of one demo contract: version 1 searchable (indexed in 21 s); version 2 searchable and version 1 hidden (`superseded`, 0 hits) right after version 2 was indexed (11 s); version 2's file deleted, reconcile: version 1 reinstated (4 chunks); cleanup left the index as before (51 documents).
 
 ## Consequences
 - An amended contract replaces the old one in answers as soon as the new version is indexed; until then, the old version keeps answering.

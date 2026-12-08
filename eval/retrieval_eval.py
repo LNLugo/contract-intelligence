@@ -1,11 +1,13 @@
 """Measure retrieval against CUAD's lawyer labels before any generation (ADR-0012, ADR-0019).
 
 For each evaluation contract and each clause category below, ask the category's CUAD
-question scoped to that contract, and record the rank of the first chunk that contains
-the labelled clause text:
+question scoped to that contract, and mark every one of the top 20 chunks as relevant or not
+(relevant = holds the labelled clause text), for:
   * hybrid ranking (BM25 + vector, RRF), no reranker
   * the same candidates reranked by the semantic ranker
-Also records the top reranker score for categories that are present and absent in the
+Reports Recall@1/5/8/20, MRR and nDCG@5/@8 for both (eval/ranking_metrics.py), by category
+and by contract length, and writes the per-query relevance lists to a JSON file plus a
+markdown summary. Also records the top reranker score for categories that are present and absent in the
 contract: the data needed to calibrate the abstention threshold (ADR-0009).
 
 Usage (repo root, venv active):
@@ -27,8 +29,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "eval"))
 from agents.retrieve import query_vector, search  # noqa: E402
 from pipeline.process import document_id  # noqa: E402
+from ranking_metrics import ndcg_at, recall_at, rr  # noqa: E402
 
 CATEGORIES = [
     "Governing Law", "Termination For Convenience", "Cap On Liability", "Anti-Assignment",
@@ -71,11 +75,16 @@ def key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", re.sub(r"\.pdf$", "", name, flags=re.I).lower())
 
 
-def first_rank(hits, answers) -> int | None:
-    for rank, h in enumerate(hits, 1):
-        if any(contains(h.content, a) for a in answers):
-            return rank
-    return None
+def relevance(hits, answers) -> list[int]:
+    return [1 if any(contains(h.content, a) for a in answers) else 0 for h in hits]
+
+
+def first_rank(rel: list[int]) -> int | None:
+    return next((i for i, r in enumerate(rel, 1) if r), None)
+
+
+KS = (1, 5, 8, 20)
+NDCG_KS = (5, 8)
 
 
 def main() -> None:
@@ -108,11 +117,17 @@ def main() -> None:
         hybrid = search(lab["question"], ["grp-legal"], doc_id=doc, k=20, rerank=False, vector=vec)
         reranked = search(lab["question"], ["grp-legal"], doc_id=doc, k=20, rerank=True, vector=vec)
         present = bool(lab["answers"])
+        h_rel = relevance(hybrid, lab["answers"]) if present else []
+        r_rel = relevance(reranked, lab["answers"]) if present else []
+        # relevant chunks known for this query: union over both rankings (same document, top 20)
+        n_rel = len({h.id for h, x in zip(hybrid, h_rel) if x} | {h.id for h, x in zip(reranked, r_rel) if x})
         return {
             "file": r["file"], "group": r["group"], "category": cat, "present": present,
             "doc_chunks_seen": len(hybrid),
-            "hybrid_rank": first_rank(hybrid, lab["answers"]) if present else None,
-            "rerank_rank": first_rank(reranked, lab["answers"]) if present else None,
+            "hybrid_rank": first_rank(h_rel) if present else None,
+            "rerank_rank": first_rank(r_rel) if present else None,
+            "hybrid_rel": h_rel, "rerank_rel": r_rel, "n_relevant": n_rel,
+            "rerank_scored": any(h.reranker_score is not None for h in reranked),
             "top_reranker_score": reranked[0].reranker_score if reranked else None,
         }
 
@@ -120,30 +135,55 @@ def main() -> None:
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(run, tasks))
 
-    def recall(rs, field, k):
+    unscored = sum(1 for x in results if x["doc_chunks_seen"] and not x["rerank_scored"])
+    if unscored:
+        print(f"\nWARNING: {unscored} of {len(results)} reranked queries came back without reranker scores. "
+              "The semantic ranker's free monthly quota is probably used up, so the 'Reranked' figures below "
+              "are just hybrid order and must not be reported.")
+
+    def metrics(rs, field) -> dict:
+        """field: 'hybrid_rel' or 'rerank_rel'. Only queries where the clause is present count;
+        nDCG also skips queries whose clause text matched no chunk in the top 20 (n_relevant 0)
+        and scores them separately as misses in recall and MRR."""
         rs = [x for x in rs if x["present"]]
-        return sum(1 for x in rs if x[field] and x[field] <= k) / len(rs) if rs else float("nan")
+        if not rs:
+            return {}
+        m = {"n": len(rs)}
+        for k in KS:
+            m[f"R@{k}"] = statistics.mean(recall_at(x[field], k) for x in rs)
+        m["MRR"] = statistics.mean(rr(x[field]) for x in rs)
+        scored = [x for x in rs if x["n_relevant"]]
+        for k in NDCG_KS:
+            m[f"nDCG@{k}"] = statistics.mean(ndcg_at(x[field], k, x["n_relevant"]) for x in scored) if scored else float("nan")
+        return m
 
-    def mrr(rs, field):
-        rs = [x for x in rs if x["present"]]
-        return statistics.mean(1 / x[field] if x[field] else 0 for x in rs) if rs else float("nan")
+    cols = [f"R@{k}" for k in KS] + ["MRR"] + [f"nDCG@{k}" for k in NDCG_KS]
 
-    print(f"\n{'category':28s} {'n':>3s}  {'hyb@1':>6s} {'hyb@5':>6s} {'hyb@20':>6s}  {'rr@1':>6s} {'rr@5':>6s}  {'MRR hyb':>7s} {'MRR rr':>7s}")
-    for cat in CATEGORIES + ["ALL"]:
-        rs = results if cat == "ALL" else [x for x in results if x["category"] == cat]
-        n = sum(1 for x in rs if x["present"])
-        if not n:
-            continue
-        print(f"{cat:28s} {n:3d}  {recall(rs,'hybrid_rank',1):6.0%} {recall(rs,'hybrid_rank',5):6.0%} "
-              f"{recall(rs,'hybrid_rank',20):6.0%}  {recall(rs,'rerank_rank',1):6.0%} {recall(rs,'rerank_rank',5):6.0%}  "
-              f"{mrr(rs,'hybrid_rank'):7.2f} {mrr(rs,'rerank_rank'):7.2f}")
+    def row(label, m) -> str:
+        return f"| {label} | {m['n']} | " + " | ".join(
+            f"{m[c]:.2f}" if c.startswith(("MRR", "nDCG")) else f"{m[c]:.0%}" for c in cols) + " |"
 
-    print("\nRecall@5 by contract length (what the model actually sees):")
-    for g in ("typical", "long", "very_long"):
-        rs = [x for x in results if x["group"] == g]
-        if rs:
-            print(f"  {g:10s} hybrid {recall(rs,'hybrid_rank',5):5.0%}   reranked {recall(rs,'rerank_rank',5):5.0%}   "
-                  f"(avg chunks per contract {statistics.mean(x['doc_chunks_seen'] for x in rs):.0f}, capped at 20)")
+    md = [f"# Retrieval run {time.strftime('%Y-%m-%d %H:%M')}", "",
+          f"{len(results)} queries, {sum(1 for x in results if x['present'])} with the clause present. "
+          "A chunk is relevant if it holds any 8-word run of the CUAD-labelled clause text. "
+          "Recall@k is a hit rate (any relevant chunk in the top k); nDCG is binary, the ideal ranking "
+          "putting every relevant chunk found in the top 20 first.", ""]
+    if unscored:
+        md += [f"**Warning:** {unscored} reranked queries had no reranker scores (quota); the reranked tables are not valid.", ""]
+    for field, name in (("hybrid_rel", "Hybrid (BM25 + vector, RRF)"), ("rerank_rel", "Reranked (semantic ranker)")):
+        md += [f"## {name}", "", "| category | n | " + " | ".join(cols) + " |", "|---|---|" + "---|" * len(cols)]
+        for cat in CATEGORIES + ["ALL"]:
+            rs = results if cat == "ALL" else [x for x in results if x["category"] == cat]
+            m = metrics(rs, field)
+            if m:
+                md.append(row(f"**{cat}**" if cat == "ALL" else cat, m))
+        md += ["", "By contract length:", "", "| length | n | " + " | ".join(cols) + " |", "|---|---|" + "---|" * len(cols)]
+        for g in ("typical", "long", "very_long"):
+            m = metrics([x for x in results if x["group"] == g], field)
+            if m:
+                md.append(row(g, m))
+        md.append("")
+    print("\n" + "\n".join(md))
 
     pres = [x["top_reranker_score"] for x in results if x["present"] and x["top_reranker_score"] is not None]
     absn = [x["top_reranker_score"] for x in results if not x["present"] and x["top_reranker_score"] is not None]
@@ -154,9 +194,10 @@ def main() -> None:
 
     out = REPO / "eval" / "results" / f"retrieval-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.with_suffix(".md").write_text("\n".join(md) + "\n", encoding="utf-8")
     out.write_text(json.dumps({"categories": CATEGORIES, "seconds": round(time.time() - t0, 1),
                                "unmatched": unmatched, "results": results}, indent=2))
-    print(f"\n{len(results)} queries in {time.time() - t0:.0f} s. Results: {out}")
+    print(f"\n{len(results)} queries in {time.time() - t0:.0f} s. Results: {out} and {out.with_suffix('.md')}")
 
 
 if __name__ == "__main__":

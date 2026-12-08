@@ -136,3 +136,32 @@ def apply(p: Plan, index, force: bool = False) -> dict:
     return {**p.summary(), "chunks_revoked": revoked_chunks, "chunks_removed": removed_chunks,
             "chunks_superseded": superseded_chunks, "chunks_reinstated": reinstated_chunks,
             "chunks_synced": synced_chunks}
+
+
+def doc_id_from_path(path: str) -> str:
+    """inbox/<doc_id>.pdf -> doc_id, or "" for any other name (never guessed)."""
+    name = path.rsplit("/", 1)[-1]
+    doc_id = name[:-4] if name.endswith(".pdf") else ""
+    return doc_id if SAFE_DOC.match(doc_id) else ""
+
+
+def remove_deleted(path: str, still_in_storage: bool, index, settle) -> dict:
+    """A contract file was deleted from storage: remove its chunks now and make the previous
+    version of the same contract current again (ADR-0033). The nightly reconcile does the same
+    for anything this misses, so this path only has to be correct, not complete.
+
+    still_in_storage: checked when the event is handled, not when it was raised. Events can
+    arrive out of order; if the file was uploaded again since, its create event owns it and
+    nothing is removed here.
+    index needs: contract_id_for(doc_id) -> str; delete_document(doc_id) -> int.
+    settle(contract_id) -> dict re-plans that one contract's versions."""
+    doc_id = doc_id_from_path(path)
+    if not doc_id:
+        return {"skipped": "not a contract file name", "path": path}
+    if still_in_storage:
+        return {"skipped": "file exists again; its create event handles it", "doc_id": doc_id}
+    contract_id = index.contract_id_for(doc_id)      # read before the chunks are gone
+    out = {"doc_id": doc_id, "chunks_removed": index.delete_document(doc_id)}
+    if contract_id:
+        out["versions"] = settle(contract_id)
+    return out

@@ -101,6 +101,16 @@ def set_superseded(doc_id: str, flag: bool) -> int:
     return len(ids)
 
 
+def contract_id_for(doc_id: str) -> str:
+    """The contract ID stored on a document's chunks, or "". Read from the index because a
+    deleted file's metadata is gone with it (ADR-0033)."""
+    body = {"search": "*", "filter": f"doc_id eq '{doc_id}'", "select": "contract_id", "top": 1}
+    resp = http.request("POST", f"{_docs_url()}/search?api-version={S.search_api}",
+                        http.SEARCH_SCOPE, json=body, retry_404=False).json()
+    v = resp.get("value", [])
+    return (v[0].get("contract_id") or "") if v else ""
+
+
 class IndexOps:
     """The index operations access.plan/apply need, bound to the live index."""
     is_superseded = staticmethod(is_superseded)
@@ -109,3 +119,4 @@ class IndexOps:
     orphan_doc_ids = staticmethod(orphan_doc_ids)
     set_groups = staticmethod(set_groups)
     delete_document = staticmethod(delete_document)
+    contract_id_for = staticmethod(contract_id_for)

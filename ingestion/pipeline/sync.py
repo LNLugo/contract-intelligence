@@ -1,7 +1,7 @@
 """Azure side of the access reconcile (ADR-0030): list contracts in storage and run
 plan/apply against the live index. Used by ingestion/reconcile.py and the nightly timer."""
 from . import http
-from .access import SAFE_DOC, Plan, StorageDoc, apply, contract_id_of, parse_groups, plan, plan_versions, version_key
+from .access import SAFE_DOC, Plan, StorageDoc, apply, contract_id_of, parse_groups, plan, plan_versions, remove_deleted, version_key
 from .config import SETTINGS as S
 from .index import IndexOps
 
@@ -49,3 +49,9 @@ def settle_versions(contract_id: str) -> dict:
     shown = sum(IndexOps.set_superseded(d, False) for d in p.reinstate)
     return {"contract_id": contract_id, "versions": len(indexed), "superseded": p.supersede,
             "reinstated": p.reinstate, "chunks_hidden": hidden, "chunks_shown": shown}
+
+
+def handle_deleted(path: str) -> dict:
+    """Delete event from storage (ADR-0033): the live wiring of access.remove_deleted."""
+    exists = lake().get_file_client(path).exists()
+    return remove_deleted(path, exists, IndexOps, settle_versions)

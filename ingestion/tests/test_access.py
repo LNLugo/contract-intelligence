@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pipeline.access import StorageDoc, UnsafeReconcile, apply, contract_id_of, parse_groups, plan, version_key  # noqa: E402
+from pipeline.access import StorageDoc, UnsafeReconcile, apply, contract_id_of, doc_id_from_path, parse_groups, plan, remove_deleted, version_key  # noqa: E402
 
 A, B, C, D, X = "a" * 16, "b" * 16, "c" * 16, "d" * 16, "e" * 16
 
@@ -171,3 +171,64 @@ def test_effective_date_wins_over_creation_time_and_bad_values_are_ignored():
     assert version_key({"effective_date": "June 2024"}, "2026-12-01T10:00:00+00:00") == "2026-12-01T10:00:00"
     assert contract_id_of({"contract_id": "ACME-MSA_2"}) == "ACME-MSA_2"
     assert contract_id_of({"contract_id": "x' or 1 eq 1"}) == ""
+
+
+# ---- delete event (ADR-0033)
+
+class DeleteIndex(FakeIndex):
+    def __init__(self, docs, contracts):
+        super().__init__(docs)
+        self.contracts = contracts            # doc_id -> contract_id
+
+    def contract_id_for(self, doc_id):
+        return self.contracts.get(doc_id, "") if doc_id in self.docs else ""
+
+    def delete_document(self, doc_id):
+        self.writes.append(("delete", doc_id))
+        return 1 if self.docs.pop(doc_id, None) is not None else 0
+
+
+def test_doc_id_from_path_accepts_only_contract_file_names():
+    assert doc_id_from_path(f"inbox/{A}.pdf") == A
+    assert doc_id_from_path("inbox/readme.pdf") == ""
+    assert doc_id_from_path(f"inbox/{A}.txt") == ""
+
+
+def test_deleted_file_removes_chunks_and_settles_its_contract():
+    idx = DeleteIndex({A: ["grp-legal"], B: ["grp-legal"]}, {A: "MSA-1", B: "MSA-1"})
+    settled = []
+    out = remove_deleted(f"inbox/{A}.pdf", False, idx, lambda c: settled.append(c) or {"contract_id": c})
+    assert A not in idx.docs and B in idx.docs
+    assert settled == ["MSA-1"] and out["chunks_removed"] == 1
+
+
+def test_contract_id_is_read_before_the_chunks_are_deleted():
+    idx = DeleteIndex({A: ["grp-legal"]}, {A: "MSA-1"})
+    settled = []
+    remove_deleted(f"inbox/{A}.pdf", False, idx, settled.append)
+    assert settled == ["MSA-1"]          # would be empty if read after delete_document
+
+
+def test_standalone_document_is_removed_without_settling():
+    idx = DeleteIndex({A: ["grp-legal"]}, {})
+    settled = []
+    remove_deleted(f"inbox/{A}.pdf", False, idx, settled.append)
+    assert A not in idx.docs and settled == []
+
+
+def test_reuploaded_file_is_left_alone():
+    idx = DeleteIndex({A: ["grp-legal"]}, {A: "MSA-1"})
+    out = remove_deleted(f"inbox/{A}.pdf", True, idx, lambda c: pytest.fail("must not settle"))
+    assert A in idx.docs and "skipped" in out and idx.writes == []
+
+
+def test_unexpected_name_changes_nothing():
+    idx = DeleteIndex({A: ["grp-legal"]}, {})
+    out = remove_deleted("inbox/../../x.pdf", False, idx, lambda c: pytest.fail("must not settle"))
+    assert "skipped" in out and idx.writes == []
+
+
+def test_delete_event_for_an_unindexed_file_is_harmless():
+    idx = DeleteIndex({}, {})
+    out = remove_deleted(f"inbox/{A}.pdf", False, idx, lambda c: pytest.fail("must not settle"))
+    assert out["chunks_removed"] == 0

@@ -134,39 +134,47 @@ $new = (Grant-RoleToPrincipal $topicPrincipal "Storage Queue Data Message Sender
 $new = (Grant-RoleToPrincipal $topicPrincipal "Storage Blob Data Contributor" $lakeId) -or $new
 if ($new) { Write-Host "Waiting 120 s for topic role assignments..."; Start-Sleep -Seconds 120 }
 
-# 8. Subscription: only PDFs written to contracts-raw/inbox/, only real blob writes,
-#    delivered and dead-lettered with the topic's identity (no keys, no SAS)
-Write-Host "`n== Event subscription ingest-inbox" -ForegroundColor Cyan
-$sub = @{
-    properties = @{
-        deliveryWithResourceIdentity = @{
-            identity    = @{ type = "SystemAssigned" }
-            destination = @{ endpointType = "StorageQueue"
-                             properties = @{ resourceId = $fnsaId; queueName = "ingest"; queueMessageTimeToLiveInSeconds = 604800 } }
+# 8. Two subscriptions, both for PDFs under contracts-raw/inbox/ only, delivered to the same queue and
+#    dead-lettered with the topic's identity (no keys, no SAS):
+#      ingest-inbox  real blob writes  -> index the contract
+#      delete-inbox  file deletions    -> remove its chunks, settle its versions (ADR-0033)
+#    A directory deleted in one call raises one DirectoryDeleted event, not one per file; the reconcile
+#    catches those, which is why it stays as the safety net.
+function Set-InboxSubscription($Name, $EventType, $Apis) {
+    Write-Host "`n== Event subscription $Name" -ForegroundColor Cyan
+    $sub = @{
+        properties = @{
+            deliveryWithResourceIdentity = @{
+                identity    = @{ type = "SystemAssigned" }
+                destination = @{ endpointType = "StorageQueue"
+                                 properties = @{ resourceId = $fnsaId; queueName = "ingest"; queueMessageTimeToLiveInSeconds = 604800 } }
+            }
+            filter = @{
+                includedEventTypes = @($EventType)
+                subjectBeginsWith  = "/blobServices/default/containers/contracts-raw/blobs/inbox/"
+                subjectEndsWith    = ".pdf"
+                advancedFilters    = @(@{ operatorType = "StringIn"; key = "data.api"; values = $Apis })
+            }
+            retryPolicy = @{ maxDeliveryAttempts = 10; eventTimeToLiveInMinutes = 1440 }
+            deadLetterWithResourceIdentity = @{
+                identity              = @{ type = "SystemAssigned" }
+                deadLetterDestination = @{ endpointType = "StorageBlob"
+                                           properties = @{ resourceId = $lakeId; blobContainerName = "deadletter" } }
+            }
+            eventDeliverySchema = "EventGridSchema"
         }
-        filter = @{
-            includedEventTypes = @("Microsoft.Storage.BlobCreated")
-            subjectBeginsWith  = "/blobServices/default/containers/contracts-raw/blobs/inbox/"
-            subjectEndsWith    = ".pdf"
-            advancedFilters    = @(@{ operatorType = "StringIn"; key = "data.api"; values = @("PutBlob", "PutBlockList", "FlushWithClose") })
-        }
-        retryPolicy = @{ maxDeliveryAttempts = 10; eventTimeToLiveInMinutes = 1440 }
-        deadLetterWithResourceIdentity = @{
-            identity              = @{ type = "SystemAssigned" }
-            deadLetterDestination = @{ endpointType = "StorageBlob"
-                                       properties = @{ resourceId = $lakeId; blobContainerName = "deadletter" } }
-        }
-        eventDeliverySchema = "EventGridSchema"
     }
+    $subUrl = "https://management.azure.com$topicId/eventSubscriptions/$($Name)?api-version=$EgApi"
+    Invoke-Arm "put" $subUrl $sub | Out-Null
+    for ($i = 0; $i -lt 12; $i++) {
+        $state = az rest --method get --url $subUrl --query properties.provisioningState -o tsv
+        if ($state -in "Succeeded", "Failed") { break }
+        Start-Sleep -Seconds 5
+    }
+    Write-Host "Subscription $Name state: $state   (expect Succeeded)"
 }
-$subUrl = "https://management.azure.com$topicId/eventSubscriptions/ingest-inbox?api-version=$EgApi"
-Invoke-Arm "put" $subUrl $sub | Out-Null
-for ($i = 0; $i -lt 12; $i++) {
-    $state = az rest --method get --url $subUrl --query properties.provisioningState -o tsv
-    if ($state -in "Succeeded", "Failed") { break }
-    Start-Sleep -Seconds 5
-}
-Write-Host "Subscription state: $state   (expect Succeeded)"
+Set-InboxSubscription "ingest-inbox" "Microsoft.Storage.BlobCreated" @("PutBlob", "PutBlockList", "FlushWithClose")
+Set-InboxSubscription "delete-inbox" "Microsoft.Storage.BlobDeleted" @("DeleteBlob", "DeleteFile")
 
 # 9. Verify: every role each identity should hold, read back from Azure rather than assumed
 Write-Host "`n== Verify role assignments" -ForegroundColor Cyan

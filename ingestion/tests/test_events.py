@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from pipeline.events import decode_event  # noqa: E402
+from pipeline.events import DELETED, decode_event, path_in  # noqa: E402
 
 EVENT = {"id": "1", "eventType": "Microsoft.Storage.BlobCreated",
          "data": {"api": "FlushWithClose",
@@ -32,5 +32,20 @@ def test_garbage_is_rejected_with_a_readable_error():
 
 
 def test_non_blob_event_is_rejected():
-    with pytest.raises(ValueError, match="Not a BlobCreated event"):
+    with pytest.raises(ValueError, match="Not a blob event"):
         decode_event(json.dumps({"id": "x", "data": {}}))
+
+
+def test_delete_event_decodes_with_its_type():
+    ev = {**EVENT, "eventType": DELETED, "data": {**EVENT["data"], "api": "DeleteFile"}}
+    assert decode_event(json.dumps(ev))["eventType"] == DELETED
+
+
+def test_path_in_strips_account_and_file_system_and_decodes():
+    url = "https://acct.blob.core.windows.net/contracts-raw/inbox/a%20b.pdf"
+    assert path_in(url, "contracts-raw") == "inbox/a b.pdf"
+
+
+def test_path_in_rejects_other_file_systems():
+    with pytest.raises(ValueError, match="not in contracts-raw"):
+        path_in("https://acct.blob.core.windows.net/other/inbox/x.pdf", "contracts-raw")

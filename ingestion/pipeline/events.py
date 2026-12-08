@@ -21,5 +21,18 @@ def decode_event(body: bytes | str) -> dict:
     if isinstance(event, list):          # Event Grid can deliver a one-element array
         event = event[0]
     if "data" not in event or "url" not in event["data"]:
-        raise ValueError(f"Not a BlobCreated event: keys {sorted(event)}")
+        raise ValueError(f"Not a blob event: keys {sorted(event)}")
     return event
+
+
+CREATED = "Microsoft.Storage.BlobCreated"
+DELETED = "Microsoft.Storage.BlobDeleted"
+
+
+def path_in(url: str, file_system: str) -> str:
+    """Path of the blob inside its file system, decoded: .../contracts-raw/inbox/x.pdf -> inbox/x.pdf"""
+    from urllib.parse import unquote
+    marker = f"/{file_system}/"
+    if marker not in url:
+        raise ValueError(f"Event URL is not in {file_system}: {url[:120]}")
+    return unquote(url.split(marker, 1)[1])

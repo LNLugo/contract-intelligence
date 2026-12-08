@@ -1,19 +1,19 @@
 """Azure Function: queue-triggered ingestion (ADR-0017, ADR-0018).
 
-Event Grid writes each BlobCreated event as plain JSON to the `ingest` queue.
-This function reads the event, loads the PDF and its access metadata from the
-data lake, and calls the same pipeline the batch script uses. No pipeline logic here.
+Event Grid writes BlobCreated and BlobDeleted events for inbox/*.pdf to the `ingest` queue.
+A created file is loaded with its access metadata and run through the same pipeline the
+batch script uses; a deleted file's chunks are removed and its contract's versions settled
+(ADR-0033). No pipeline logic here.
 """
 import json
 import logging
-from urllib.parse import unquote
 
 import azure.functions as func
 
 from pipeline import http
 from pipeline.access import UnsafeReconcile, contract_id_of, parse_groups
 from pipeline.config import SETTINGS as S
-from pipeline.events import decode_event
+from pipeline.events import CREATED, DELETED, decode_event, path_in
 from pipeline.process import as_dict, process
 
 app = func.FunctionApp()
@@ -26,7 +26,7 @@ class MissingAccessMetadata(ValueError):
 def read_upload(blob_url: str) -> tuple[bytes, str, dict]:
     from azure.storage.filedatalake import DataLakeServiceClient
     lake = DataLakeServiceClient(S.dfs_endpoint, credential=http._credential)
-    path = unquote(blob_url.split(f"/{S.raw_fs}/", 1)[1])
+    path = path_in(blob_url, S.raw_fs)
     f = lake.get_file_client(S.raw_fs, path)
     metadata = f.get_file_properties().metadata or {}
     groups = parse_groups(metadata)          # same rule as the reconcile (ADR-0030)
@@ -51,6 +51,15 @@ def ingest(msg: func.QueueMessage) -> None:
     logging.info("message received: %d bytes, starts with %r", len(body), body[:16])
     event = decode_event(body)
     url = event["data"]["url"]
+    kind = event.get("eventType", CREATED)
+    if kind == DELETED:
+        from pipeline.sync import handle_deleted
+        logging.info("delete start: %s (event %s)", url, event.get("id"))
+        logging.info("delete done: %s", json.dumps(handle_deleted(path_in(url, S.raw_fs))))
+        return
+    if kind != CREATED:
+        logging.warning("ignored event type %s for %s", kind, url)
+        return
     logging.info("ingest start: %s (dequeue count %s, event %s)", url, msg.dequeue_count, event.get("id"))
     pdf, file_name, meta = read_upload(url)
     result = process(pdf, file_name, meta, store_raw=False)

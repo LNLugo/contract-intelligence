@@ -1,6 +1,6 @@
 # ADR-0033: A delete event removes a contract from the index at once
 
-**Status:** Accepted, pending live verification (`eval/delete_event_live_test.py`)
+**Status:** Accepted, verified live 2026-12-08 (4 of 4 checks)
 **Date:** 2026-12-08
 **Builds on:** ADR-0018 (queue between Event Grid and the Function), ADR-0030 (storage is the source of truth), ADR-0032 (only the current version is retrieved)
 
@@ -29,3 +29,14 @@ Until now a deleted contract left the index only when the reconcile ran. Event G
 ## Verification
 
 Unit tests in `ingestion/tests/test_access.py` and `test_events.py` (40 pass). The live check is `eval/delete_event_live_test.py`: two versions of one demo contract, delete the newer file with no reconcile, then check its chunks are gone and the older version is back, timed, then clean up.
+
+Result, 2026-12-08, 4 of 4 passed:
+
+| Check | Result |
+|---|---|
+| Starting state | v2 searchable (1 hit), v1 hidden (0 hits) |
+| Newer version's file deleted, no reconcile | 0 chunks after 10 s |
+| Previous version reinstated | 4 hits |
+| Last version's file deleted, no reconcile | 0 chunks after 11 s |
+
+The times are upper bounds to within the test's 5-second polling interval, and include Event Grid delivery, the queue and the Function.

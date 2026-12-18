@@ -51,6 +51,9 @@ $indexDef = @{
         @{ name = "ingested_at";      type = "Edm.DateTimeOffset"; filterable = $true; sortable = $true }
         @{ name = "contract_id";      type = "Edm.String"; filterable = $true }                       # links versions of one contract (ADR-0032)
         @{ name = "superseded";       type = "Edm.Boolean"; filterable = $true }                      # older version: never retrieved (ADR-0032)
+        @{ name = "text_sha256";      type = "Edm.String"; filterable = $true }                       # which text this chunk held (ADR-0035)
+        @{ name = "chunking_version"; type = "Edm.String"; filterable = $true }
+        @{ name = "embedding_version"; type = "Edm.String"; filterable = $true }
     )
     vectorSearch = @{
         algorithms = @(@{ name = "hnsw"; kind = "hnsw"; hnswParameters = @{ metric = "cosine"; m = 4; efConstruction = 400; efSearch = 500 } })

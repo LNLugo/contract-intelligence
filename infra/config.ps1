@@ -21,6 +21,7 @@ $ACR    = "acrcidev2416"       # Container Registry (Basic), images pulled by ma
 $LAW    = "law-ci-dev-2416"    # Log Analytics for the Container Apps environment
 $CAE    = "cae-ci-dev-2416"    # Container Apps environment (Consumption)
 $CA     = "ca-ci-api-2416"     # Contracts API (ADR-0023, ADR-0024, ADR-0025)
+$TRACES = "trace-records"      # source-to-answer records, one per question (ADR-0035)
 
 $ErrorActionPreference = "Stop"
 

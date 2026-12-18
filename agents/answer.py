@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from . import _ingestion  # noqa: F401
 from .citations import check_quote
 from .retrieve import Hit, search
+from .trace import evidence_item, finding_items, text_sha256
 from pipeline import http
 from pipeline.config import SETTINGS as S
 
@@ -44,12 +45,17 @@ class Citation:
     reason: str = ""       # why it failed: too_short | not_in_clause | fuzzy_changed_meaning | no_clause
     start: int = -1        # character offsets into the cited clause's text, for highlighting
     end: int = -1
+    chunk_id: str = ""     # which chunk, and exactly which text (ADR-0035)
+    doc_id: str = ""
+    text_sha256: str = ""
 
 
 @dataclass
 class Finding:
     statement: str
     citations: list[Citation] = field(default_factory=list)
+    verdict: str = ""       # support check, per finding (ADR-0031); empty when not judged
+    verdict_reason: str = ""
 
     @property
     def supported(self) -> bool:
@@ -70,6 +76,7 @@ class Answer:
     samples: list[str] = field(default_factory=list)   # status of each sample (ADR-0022)
     citation_checks: dict = field(default_factory=dict) # counts of exact / fuzzy / each failure reason (ADR-0029)
     support: dict = field(default_factory=dict)         # judge verdict counts (ADR-0031)
+    trace: dict = field(default_factory=dict)           # evidence and all findings, for the trace record only (ADR-0035)
 
 
 def quote_in_clause(quote: str, clause: str) -> bool:
@@ -95,13 +102,17 @@ def generate(question: str, hits: list[Hit], prompt: str = DEFAULT_PROMPT) -> tu
                          {"role": "user", "content": f"Question: {question}\n\n{_boundaries(question)}Clauses:\n{_context(hits)}"}]}
     resp = http.request("POST", f"{S.aoai_endpoint}/chat/completions", http.COGNITIVE_SCOPE, json=body).json()
     text = resp["choices"][0]["message"]["content"] or "{}"
-    return json.loads(text), resp.get("usage", {}).get("total_tokens", 0)
+    raw = json.loads(text)
+    if isinstance(raw, dict):
+        raw["_model"] = resp.get("model", "")      # the version that really answered (ADR-0035)
+    return raw, resp.get("usage", {}).get("total_tokens", 0)
 
 
-def validate_with(raw: dict, lookup) -> tuple[list[Finding], int, dict]:
+def validate_with(raw: dict, lookup, rejected: list | None = None) -> tuple[list[Finding], int, dict]:
     """Keep findings with at least one citation whose quote is really in the clause it cites
     (ADR-0020, ADR-0029). lookup(clause_id) returns the cited Hit or None. Same rule for the
-    workflow and the agent. Returns (findings kept, findings dropped, citation check counts)."""
+    workflow and the agent. Returns (findings kept, findings dropped, citation check counts).
+    rejected: pass a list to also receive the dropped findings, for the trace record."""
     findings, dropped, checks = [], 0, Counter()
     for f in raw.get("findings", []) or []:
         cites = []
@@ -112,20 +123,24 @@ def validate_with(raw: dict, lookup) -> tuple[list[Finding], int, dict]:
             r = check_quote(quote, hit.content if hit else None)
             checks[r.match or r.reason] += 1
             cites.append(Citation(cid, quote, r.valid, hit.file_name if hit else "",
-                                  f"{hit.page_start}-{hit.page_end}" if hit else "", r.match, r.reason, r.start, r.end))
+                                  f"{hit.page_start}-{hit.page_end}" if hit else "", r.match, r.reason, r.start, r.end,
+                                  hit.id if hit else "", hit.doc_id if hit else "",
+                                  text_sha256(hit.content) if hit else ""))
         finding = Finding(f.get("statement", ""), cites)
         if finding.supported:
             findings.append(finding)
         else:
             dropped += 1
+            if rejected is not None:
+                rejected.append(finding)
     return findings, dropped, dict(checks)
 
 
-def validate(raw: dict, hits: list[Hit]) -> tuple[list[Finding], int, dict]:
+def validate(raw: dict, hits: list[Hit], rejected: list | None = None) -> tuple[list[Finding], int, dict]:
     def lookup(cid: str):
         idx = cid.lstrip("C")
         return hits[int(idx) - 1] if idx.isdigit() and 1 <= int(idx) <= len(hits) else None
-    return validate_with(raw, lookup)
+    return validate_with(raw, lookup, rejected)
 
 
 def route(determination: str, findings: list[Finding], dropped: int) -> tuple[str, str]:
@@ -142,9 +157,10 @@ def route(determination: str, findings: list[Finding], dropped: int) -> tuple[st
 def _one_sample(question: str, hits: list[Hit], prompt: str):
     raw, tokens = generate(question, hits, prompt)
     determination = str(raw.get("determination", "unclear")).lower()
-    findings, dropped, checks = validate(raw, hits)
+    rejected: list[Finding] = []
+    findings, dropped, checks = validate(raw, hits, rejected)
     status, reason = route(determination, findings, dropped)
-    return status, determination, raw.get("answer", ""), findings, reason, dropped, tokens, checks
+    return status, determination, raw.get("answer", ""), findings, reason, dropped, tokens, checks, rejected, raw.get("_model", "")
 
 
 def agree(statuses: list[str]) -> tuple[bool, str]:
@@ -162,13 +178,16 @@ def answer(question: str, groups: list[str], doc_id: str | None = None,
     t0 = time.time()
     if hits is None:
         hits = search(question, groups, doc_id=doc_id, k=20, rerank=RERANK)
+    sent_ids = {id(h): f"C{i}" for i, h in enumerate(hits[:TOP_N], 1)}
+    evidence = [evidence_item(h, i, sent_ids.get(id(h))) for i, h in enumerate(hits, 1)]
+    unsent = [{**e, "sent": False, "clause": "", "text": None} for e in evidence]    # no model call was made
     hits = hits[:TOP_N]
     top = hits[0].reranker_score if hits else None
     if not hits:
         return Answer("ABSTAIN", "", "", [], "no evidence retrieved", None, 0, 0, round(time.time() - t0, 1))
     if top is not None and top < MIN_RERANKER_SCORE:
         return Answer("ABSTAIN", "", "", [], f"irrelevant retrieval (top reranker score {top:.2f} < {MIN_RERANKER_SCORE})",
-                      top, 0, 0, round(time.time() - t0, 1))
+                      top, 0, 0, round(time.time() - t0, 1), trace={"evidence": unsent, "findings": [], "prompt": prompt})
 
     if samples == 1:
         runs = [_one_sample(question, hits, prompt)]
@@ -178,15 +197,20 @@ def answer(question: str, groups: list[str], doc_id: str | None = None,
     tokens = sum(r[6] for r in runs)
     statuses = [r[0] for r in runs]
     ok, why = agree(statuses)
-    status, determination, text, findings, reason, dropped, _, checks = runs[0]
+    status, determination, text, findings, reason, dropped, _, checks, rejected, model = runs[0]
+    proposed = list(findings)
+
+    def detail(final: str, shown: list) -> dict:
+        return {"evidence": evidence, "findings": finding_items(final, proposed, shown, rejected),
+                "prompt": prompt, "model_reported": model}
     if not ok:
         return Answer("ABSTAIN", determination, text, [], why, top, dropped, tokens,
-                      round(time.time() - t0, 1), statuses, checks)
+                      round(time.time() - t0, 1), statuses, checks, trace=detail("ABSTAIN", []))
     from .support import gate                      # does the cited text fit the category? (ADR-0031)
     lookup = lambda cid: hits[int(cid.lstrip("C")) - 1] if cid.lstrip("C").isdigit() and 1 <= int(cid.lstrip("C")) <= len(hits) else None
     status, why_s, findings, support, jt = gate(question, status, findings, lookup)
     return Answer(status, determination, text, findings, why_s or reason, top, dropped, tokens + jt,
-                  round(time.time() - t0, 1), statuses, checks, support)
+                  round(time.time() - t0, 1), statuses, checks, support, detail(status, findings))
 
 
 def as_dict(a: Answer) -> dict:

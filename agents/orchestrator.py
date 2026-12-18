@@ -107,6 +107,7 @@ def build_graph(tools: CallerTools):
             "vendor": vendor,
             "category": s.get("category"),
             "taxonomy_version": taxonomy_version(),
+            "_trace": a.get("trace") or {},          # the API stores it and removes it from the response (ADR-0035)
         }}
 
     g = StateGraph(State)

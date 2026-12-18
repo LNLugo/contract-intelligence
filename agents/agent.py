@@ -28,6 +28,7 @@ from . import _ingestion  # noqa: F401
 from .answer import CHAT_MODEL, RERANK, Answer, Finding, route, validate_with
 from .orchestrator import NotEntitled
 from .retrieve import AccessError, document_vendor, search
+from .trace import evidence_item, finding_items
 from .taxonomy_snapshot import boundaries_text, classify, version as taxonomy_version
 from .tools.vendor import VendorNotFound, VendorUnavailable, get_vendor
 from pipeline import http
@@ -109,6 +110,7 @@ class Toolbox:
         self._scope = scope_doc_id
         self.trace = trace
         self.clauses: dict[str, Any] = {}       # C-id -> Hit, only from this run's searches
+        self.evidence: list[dict] = []          # every candidate of every search, for the trace record (ADR-0035)
         self.searches = 0
         self.vendor: dict = {"status": "NOT_REQUESTED"}
 
@@ -118,11 +120,15 @@ class Toolbox:
             return json.dumps({"error": f"search limit ({MAX_SEARCHES}) reached; answer with what you have"})
         self.searches += 1
         query = str(query)[:500]
-        hits = search(query, self._groups, doc_id=self._scope, k=20, rerank=RERANK)[:TOP_N]
+        hits = search(query, self._groups, doc_id=self._scope, k=20, rerank=RERANK)
         out = []
-        for h in hits:
+        for rank, h in enumerate(hits, 1):
+            if rank > TOP_N:
+                self.evidence.append(evidence_item(h, rank, None, self.searches))
+                continue
             cid = f"C{len(self.clauses) + 1}"
             self.clauses[cid] = h
+            self.evidence.append(evidence_item(h, rank, cid, self.searches))
             out.append({"clause": cid, "doc_id": h.doc_id, "file": h.file_name, "pages": f"{h.page_start}-{h.page_end}",
                         "section": h.section_heading, "text": h.content})
         self.trace.add("search_contract", "ok", results=len(out))
@@ -181,9 +187,9 @@ def _chat(messages: list[dict]) -> tuple[dict, int]:
     return resp["choices"][0]["message"], resp.get("usage", {}).get("total_tokens", 0)
 
 
-def _validate(raw: dict, clauses: dict) -> tuple[list[Finding], int, dict]:
+def _validate(raw: dict, clauses: dict, rejected: list | None = None) -> tuple[list[Finding], int, dict]:
     """Same rule as the workflow (ADR-0020, ADR-0029), but against the clauses retrieved in this run."""
-    return validate_with(raw, clauses.get)
+    return validate_with(raw, clauses.get, rejected)
 
 
 def build_agent(box: Toolbox, chat=_chat):
@@ -243,12 +249,14 @@ def run(groups: tuple[str, ...], question: str, doc_id: str | None = None, chat=
         {"recursion_limit": 4 * MAX_STEPS})
 
     raw = state.get("final")
+    proposed, rejected = [], []
     if raw is None:
         a = Answer("ABSTAIN", "", "", [], f"agent did not submit an answer within {MAX_STEPS} steps",
                    None, 0, state.get("tokens", 0), round(time.time() - t0, 1))
     else:
         determination = str(raw.get("determination", "unclear")).lower()
-        findings, dropped, checks = _validate(raw, box.clauses)
+        findings, dropped, checks = _validate(raw, box.clauses, rejected)
+        proposed = list(findings)
         status, reason = route(determination, findings, dropped)
         from .support import gate                  # same support check as the workflow (ADR-0031)
         status, why_s, findings, support, jt = gate(question, status, findings, box.clauses.get)
@@ -267,6 +275,7 @@ def run(groups: tuple[str, ...], question: str, doc_id: str | None = None, chat=
         "category": asdict(cat) if cat else None,
         "taxonomy_version": taxonomy_version(),
         "trace": trace.steps,
+        "_trace": {"evidence": box.evidence, "findings": finding_items(a.status, proposed, a.findings, rejected)},
         "usage": {"model_turns": state.get("steps", 0), "searches": box.searches, "refused_tool_calls": trace.refused,
                   "tokens": a.tokens, "seconds": a.seconds},
         **({"retrieved": [h.content for h in box.clauses.values()]} if include_retrieved else {}),

@@ -25,6 +25,9 @@ class Settings:
     chunk_tokens: int = int(_env("CHUNK_TOKENS", "800"))       # ADR-0005
     overlap_tokens: int = int(_env("OVERLAP_TOKENS", "120"))   # 15% of 800
 
+    # Off until infra/04c has added the fields: the index rejects fields it does not know (ADR-0035)
+    lineage_fields: bool = _env("LINEAGE_FIELDS", "false").lower() == "true"
+
     raw_fs: str = "contracts-raw"
     extracted_fs: str = "contracts-extracted"
     layout_api: str = "2024-11-30"
@@ -33,6 +36,14 @@ class Settings:
     @property
     def extraction_version(self) -> str:
         return f"layout-{self.layout_api}"
+
+    @property
+    def chunking_version(self) -> str:
+        return f"paragraph-v1-{self.chunk_tokens}-{self.overlap_tokens}"
+
+    @property
+    def embedding_version(self) -> str:
+        return f"{self.embed_model}-{self.embed_dims}"
 
     @property
     def aoai_endpoint(self) -> str:

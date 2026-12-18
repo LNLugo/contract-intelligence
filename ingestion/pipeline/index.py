@@ -1,6 +1,7 @@
 """Push chunks to AI Search (ADR-0004). Idempotent per document: existing chunks
 for the doc_id are deleted first, so a re-chunk that yields fewer chunks leaves
 no stale ones behind."""
+import hashlib
 from datetime import datetime, timezone
 
 from . import http
@@ -30,6 +31,15 @@ def _post(actions: list[dict]) -> None:
             raise RuntimeError(f"{len(failed)} index actions failed, first: {failed[0]}")
 
 
+def lineage(content: str) -> dict:
+    """How this chunk came to be (ADR-0035). The chunk ID is only document + position, so the hash
+    says which text it was, and the versions say which chunking and embedding produced it."""
+    if not S.lineage_fields:
+        return {}
+    return {"text_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "chunking_version": S.chunking_version, "embedding_version": S.embedding_version}
+
+
 def replace_document(doc_id: str, chunks, vectors, meta: dict) -> int:
     """Delete this document's old chunks, upload the new ones. Returns chunk count."""
     old = existing_ids(doc_id)
@@ -55,6 +65,7 @@ def replace_document(doc_id: str, chunks, vectors, meta: dict) -> int:
         "clause_categories": [],                  # filled by the taxonomy step (ADR-0011)
         "extraction_version": S.extraction_version,
         "ingested_at": now,
+        **lineage(c.content),
     } for c, v in zip(chunks, vectors)]
     _post(actions)
     return len(actions)

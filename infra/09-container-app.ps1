@@ -7,10 +7,13 @@
 # - Two user-assigned managed identities: one pulls the image (AcrPull), one is the API at runtime;
 #   no registry password anywhere (the environment is Express: no system-assigned identities)
 # - Least privilege at runtime: Search Index Data Reader (not Contributor), Cognitive Services OpenAI User.
-#   No Key Vault, storage or PostgreSQL access: the API does not need them yet
+#   One Key Vault secret (ADR-0026) and write access to the trace container only (ADR-0035). No PostgreSQL.
 # - Identity settings (issuer, audience, tenant) read from Key Vault at deploy time, passed as
 #   environment variables (not secret); scale to zero when idle
-param([string]$Tag = "", [ValidateSet("true", "false")][string]$Rerank = "true")
+# - Reranking is OFF by default: the live setting, and the one the final answer test used (2026-11-16,
+#   2026-12-07). Turning it on is a configuration change: rerun the answer evaluation first.
+# - Every answer is recorded before it is released (ADR-0035). Run infra/10-trace-store.ps1 first.
+param([string]$Tag = "", [ValidateSet("true", "false")][string]$Rerank = "false", [ValidateSet("blob", "off")][string]$TraceSink = "blob")
 . "$PSScriptRoot/guard.ps1"   # Cloud Shell only: stops before any az command
 . "$PSScriptRoot/config.ps1"
 Assert-ResourceSubscription
@@ -89,6 +92,17 @@ $envVars += "AZURE_CLIENT_ID=$($run.clientId)"
 $envVars += "RERANK=$Rerank"
 $envVars += "KV=$KV"
 $envVars += "APIM=$APIM"
+$envVars += "SA=$SA"
+$envVars += "TRACE_CONTAINER=$TRACES"
+$envVars += "TRACE_SINK=$TraceSink"
+$envVars += "APP_VERSION=$tag"
+if ($TraceSink -eq "blob") {
+    # Check before deploying: without the container and the role, every question would return 503
+    $saId = (Invoke-Az storage account show -n $SA -g $RG --query id -o tsv | Out-String).Trim()
+    $traceRole = az role assignment list --assignee $run.principalId --scope "$saId/blobServices/default/containers/$TRACES" --role "Storage Blob Data Contributor" --query "[].id" -o tsv 2>$null
+    if ([string]::IsNullOrEmpty($traceRole)) { throw "The API cannot write to $TRACES yet. Run infra/10-trace-store.ps1 first." }
+    Write-Host "  = trace store ready"
+}
 
 Write-Host "`n== Container App $CA" -ForegroundColor Cyan
 $app = az containerapp show -n $CA -g $RG -o json 2>$null | ConvertFrom-Json

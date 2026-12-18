@@ -158,6 +158,8 @@ def gate(question: str, status: str, findings: list, lookup) -> tuple[str, str, 
 
     with ThreadPoolExecutor(max_workers=min(4, len(findings))) as pool:     # in parallel: latency of one call
         verdicts = list(pool.map(one, findings))
+    for f, v in zip(findings, verdicts):           # per finding, for the reviewer and the trace (ADR-0035)
+        f.verdict, f.verdict_reason = v.verdict, v.reason
     kept, rejected = apply_support(findings, verdicts)
     new_status, reason = route_after_support(status, kept, rejected, "ABSTAIN")
     counts = dict(Counter(v.verdict.lower() for v in verdicts))

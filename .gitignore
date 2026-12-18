@@ -24,3 +24,5 @@ obj/
 
 # Eval artifacts that are large; keep summary results
 eval/runs/
+# Trace records hold contract text and questions (ADR-0035)
+traces/
